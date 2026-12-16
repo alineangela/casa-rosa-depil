@@ -1,0 +1,56 @@
+name: Security - static code analysis
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - '**/*.js'
+      - '**/*.mjs'
+      - '**/*.cjs'
+      - '**/*.ts'
+      - '**/*.tsx'
+      - '**/*.html'
+      - '**/*.py'
+      - '**/*.sql'
+      - '.github/workflows/security-code.yml'
+  push:
+    branches: [main]
+    paths: ['.github/workflows/security-code.yml']
+permissions:
+  contents: read
+concurrency:
+  group: security-code-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  scan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+    env:
+      SEMGREP_SEND_METRICS: 'off'
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - name: Install open-source scanner
+        run: python3 -m pip install --disable-pip-version-check semgrep==1.189.0
+      - name: Analyze code without publishing source or secrets
+        run: |
+          set +e
+          semgrep scan --config p/owasp-top-ten --metrics=off --disable-version-check --json --output "$RUNNER_TEMP/code-scan.json" --error --exclude=node_modules --exclude=.git --exclude=vendor --timeout=10 --max-target-bytes=2000000 . > "$RUNNER_TEMP/code-scan.log" 2>&1
+          status=$?
+          set -e
+          python3 - <<'PY'
+          import json, os, pathlib
+          p=pathlib.Path(os.environ["RUNNER_TEMP"])/"code-scan.json"
+          if not p.exists():
+              print("Scan report unavailable; inspect the scanner configuration.")
+              raise SystemExit(2)
+          report=json.loads(p.read_text())
+          print("FINDINGS_COUNT="+str(len(report.get("results",[]))))
+          print("SCANNER_ERRORS_COUNT="+str(len(report.get("errors",[]))))
+          for item in report.get("results",[]):
+              print("FINDING="+json.dumps({"rule":item.get("check_id"),"path":item.get("path"),"line":item.get("start",{}).get("line"),"severity":item.get("extra",{}).get("severity")}))
+          p.unlink()
+          if report.get("errors"):
+              raise SystemExit(2)
+          PY
+          exit "$status"
